@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BondRun — Dealer Pricing Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script>
+    // Force the classic JSX runtime so Babel emits React.createElement(...)
+    // instead of `import ... from "react/jsx-runtime"` (which can't run without a bundler).
+    if (window.Babel) {
+      Babel.registerPreset("classic-react", {
+        presets: [[Babel.availablePresets.react, { runtime: "classic" }]],
+      });
+    }
+  </script>
+  <style>
+    html, body { margin: 0; padding: 0; background: #0a0e14; }
+    #root { min-height: 100vh; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <!-- If anything fails to load (offline CDN, script error), show it instead of a black screen. -->
+  <script>
+    window.addEventListener("error", function (e) {
+      var msg = (e && e.message) || "Unknown error";
+      var src = e && e.filename ? "\n" + e.filename + ":" + e.lineno : "";
+      document.getElementById("root").innerHTML =
+        '<pre style="color:#ff6b6b;font:13px monospace;padding:24px;white-space:pre-wrap;">' +
+        "ERROR — the page could not render.\n\n" + msg + src +
+        "\n\nIf this mentions React/Babel being undefined, the CDN scripts did not load " +
+        "(check your internet connection)." + "</pre>";
+    });
+    window.addEventListener("load", function () {
+      if (typeof React === "undefined" || typeof ReactDOM === "undefined" || typeof Babel === "undefined") {
+        document.getElementById("root").innerHTML =
+          '<pre style="color:#ff6b6b;font:13px monospace;padding:24px;white-space:pre-wrap;">' +
+          "ERROR — React, ReactDOM, or Babel failed to load from the CDN.\n" +
+          "This usually means no internet connection. Connect and reload." + "</pre>";
+      }
+    });
+  </script>
+
+  <!-- The component is loaded from src/BondRun.jsx, transpiled in-browser by Babel.
+       The import/export lines are stripped here since we run without a bundler. -->
+  <script type="text/babel" data-presets="classic-react">
+    const { useState, useMemo, useEffect, useRef } = React;
+
+    const BONDS = [
+      { id: "912828YK0", issuer: "US TREASURY N/B", coupon: 7.375, maturityYear: 36, maturity: "11/15/2036", type: "UST", mid: 101.42, benchSpread: -0.12 },
+      { id: "459200KL3", issuer: "IBM CORP", coupon: 4.25, maturityYear: 30, maturity: "02/01/2030", type: "CORP", mid: 98.77, benchSpread: 0.68 },
+      { id: "037833DM5", issuer: "APPLE INC", coupon: 3.85, maturityYear: 33, maturity: "08/04/2033", type: "CORP", mid: 96.30, benchSpread: 0.41 },
+      { id: "92343VEC9", issuer: "VERIZON COMM", coupon: 6.50, maturityYear: 38, maturity: "06/01/2038", type: "CORP", mid: 103.15, benchSpread: 1.22 },
+      { id: "172967LL3", issuer: "CITIGROUP INC", coupon: 5.625, maturityYear: 31, maturity: "09/12/2031", type: "CORP", mid: 99.88, benchSpread: 0.95 },
+      { id: "30231GBJ4", issuer: "EXXON MOBIL CORP", coupon: 4.10, maturityYear: 29, maturity: "03/01/2029", type: "CORP", mid: 97.55, benchSpread: 0.33 },
+      { id: "06051GHF9", issuer: "BANK OF AMERICA CORP", coupon: 5.875, maturityYear: 34, maturity: "01/15/2034", type: "CORP", mid: 100.62, benchSpread: 1.05 },
+      { id: "191216CQ1", issuer: "COCA-COLA CO", coupon: 3.45, maturityYear: 27, maturity: "04/01/2027", type: "CORP", mid: 99.12, benchSpread: 0.28 },
+      { id: "912828ZF9", issuer: "US TREASURY N/B", coupon: 2.875, maturityYear: 32, maturity: "05/15/2032", type: "UST", mid: 94.80, benchSpread: 0.00 },
+      { id: "717081EZ0", issuer: "PFIZER INC", coupon: 4.65, maturityYear: 28, maturity: "10/01/2028", type: "CORP", mid: 99.95, benchSpread: 0.52 },
+      { id: "478160CD5", issuer: "JOHNSON & JOHNSON", coupon: 3.10, maturityYear: 26, maturity: "12/01/2026", type: "CORP", mid: 99.70, benchSpread: 0.15 },
+      { id: "931142EK5", issuer: "WALMART INC", coupon: 4.90, maturityYear: 35, maturity: "07/15/2035", type: "CORP", mid: 100.88, benchSpread: 0.61 },
+    ];
+
+    function fmtFraction(coupon) {
+      const whole = Math.floor(coupon);
+      const frac = coupon - whole;
+      const fracMap = [
+        [0.125, "1/8"], [0.25, "1/4"], [0.375, "3/8"], [0.5, "1/2"],
+        [0.625, "5/8"], [0.75, "3/4"], [0.875, "7/8"], [0, ""],
+      ];
+      let best = fracMap[fracMap.length - 1];
+      let bestDiff = Infinity;
+      for (const [val, label] of fracMap) {
+        const d = Math.abs(val - frac);
+        if (d < bestDiff) { bestDiff = d; best = [val, label]; }
+      }
+      return best[1] ? `${whole} ${best[1]}` : `${whole}`;
+    }
+
+    function bondLabel(b) {
+      return `${fmtFraction(b.coupon)} ${String(b.maturityYear).padStart(2, "0")}`;
+    }
+
+    function matchesQuery(b, q) {
+      if (!q.trim()) return false;
+      const query = q.toLowerCase().trim();
+      const label = bondLabel(b).toLowerCase();
+      const issuer = b.issuer.toLowerCase();
+      const couponStr = b.coupon.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+      return (
+        label.includes(query) ||
+        issuer.includes(query) ||
+        b.id.toLowerCase().includes(query) ||
+        `${couponStr} ${b.maturityYear}`.includes(query) ||
+        query.split(" ").every((tok) => label.includes(tok) || issuer.includes(tok))
+      );
+    }
+
+    const TIERS = [
+      { name: "TIER 1", dealerCount: 4, spreadRange: [0.05, 0.15], sizeRange: [5, 25] },
+      { name: "TIER 2", dealerCount: 4, spreadRange: [0.15, 0.35], sizeRange: [2, 12] },
+      { name: "TIER 3", dealerCount: 3, spreadRange: [0.30, 0.60], sizeRange: [1, 6] },
+    ];
+
+    function seededRandom(seed) {
+      let s = seed;
+      return () => {
+        s = (s * 9301 + 49297) % 233280;
+        return s / 233280;
+      };
+    }
+
+    function generateRun(bond) {
+      const rand = seededRandom(
+        bond.id.split("").reduce((a, c) => a + c.charCodeAt(0), 0)
+      );
+      const rows = [];
+      TIERS.forEach((tier) => {
+        for (let i = 1; i <= tier.dealerCount; i++) {
+          const spread = tier.spreadRange[0] + rand() * (tier.spreadRange[1] - tier.spreadRange[0]);
+          const skew = (rand() - 0.5) * 0.08;
+          const bid = bond.mid - spread / 2 + skew;
+          const ask = bond.mid + spread / 2 + skew;
+          const bidSize = Math.round(tier.sizeRange[0] + rand() * (tier.sizeRange[1] - tier.sizeRange[0]));
+          const askSize = Math.round(tier.sizeRange[0] + rand() * (tier.sizeRange[1] - tier.sizeRange[0]));
+          const hh = String(9 + Math.floor(rand() * 7)).padStart(2, "0");
+          const mm = String(Math.floor(rand() * 60)).padStart(2, "0");
+          const ss = String(Math.floor(rand() * 60)).padStart(2, "0");
+          rows.push({
+            key: `${tier.name}-${i}`,
+            tier: tier.name,
+            dealer: `DEALER ${i}`,
+            bid: Number(bid.toFixed(3)),
+            ask: Number(ask.toFixed(3)),
+            bidSize,
+            askSize,
+            time: `${hh}:${mm}:${ss}`,
+            flashBid: null,
+            flashAsk: null,
+          });
+        }
+      });
+      return rows;
+    }
+
+    function formatPx(px) {
+      return px.toFixed(3);
+    }
+
+    function BondRun() {
+      const [query, setQuery] = useState("");
+      const [showSuggestions, setShowSuggestions] = useState(false);
+      const [selectedBond, setSelectedBond] = useState(BONDS[0]);
+      const [rows, setRows] = useState(() => generateRun(BONDS[0]));
+      const [sortKey, setSortKey] = useState("tier");
+      const [topOnly, setTopOnly] = useState(false);
+      const [flashes, setFlashes] = useState({});
+      const inputRef = useRef(null);
+      const containerRef = useRef(null);
+
+      const suggestions = useMemo(() => {
+        if (!query.trim()) return [];
+        return BONDS.filter((b) => matchesQuery(b, query)).slice(0, 8);
+      }, [query]);
+
+      useEffect(() => {
+        setRows(generateRun(selectedBond));
+      }, [selectedBond]);
+
+      useEffect(() => {
+        const interval = setInterval(() => {
+          setRows((prev) => {
+            const next = prev.map((r) => ({ ...r }));
+            const numToJitter = 1 + Math.floor(Math.random() * 2);
+            const newFlashes = {};
+            for (let i = 0; i < numToJitter; i++) {
+              const idx = Math.floor(Math.random() * next.length);
+              const row = next[idx];
+              const jitterBid = (Math.random() - 0.5) * 0.06;
+              const jitterAsk = (Math.random() - 0.5) * 0.06;
+              const oldBid = row.bid;
+              const oldAsk = row.ask;
+              row.bid = Number((row.bid + jitterBid).toFixed(3));
+              row.ask = Number((row.ask + jitterAsk).toFixed(3));
+              if (row.ask <= row.bid + 0.01) row.ask = row.bid + 0.02;
+              const hh = String(9 + Math.floor(Math.random() * 7)).padStart(2, "0");
+              const mm = String(Math.floor(Math.random() * 60)).padStart(2, "0");
+              const ss = String(Math.floor(Math.random() * 60)).padStart(2, "0");
+              row.time = `${hh}:${mm}:${ss}`;
+              newFlashes[row.key] = row.bid > oldBid ? "up" : row.bid < oldBid ? "down" : null;
+            }
+            setFlashes(newFlashes);
+            setTimeout(() => setFlashes({}), 700);
+            return next;
+          });
+        }, 2500);
+        return () => clearInterval(interval);
+      }, [selectedBond]);
+
+      useEffect(() => {
+        function handleClickOutside(e) {
+          if (containerRef.current && !containerRef.current.contains(e.target)) {
+            setShowSuggestions(false);
+          }
+        }
+        document.addEventListener("mousedown", handleClickOutside);
+        return () => document.removeEventListener("mousedown", handleClickOutside);
+      }, []);
+
+      function selectBond(bond) {
+        setSelectedBond(bond);
+        setQuery(bondLabel(bond));
+        setShowSuggestions(false);
+      }
+
+      const tierOrder = { "TIER 1": 0, "TIER 2": 1, "TIER 3": 2 };
+
+      const displayRows = useMemo(() => {
+        let r = [...rows];
+        if (topOnly) {
+          const byTier = {};
+          r.forEach((row) => {
+            if (!byTier[row.tier]) byTier[row.tier] = row;
+            else if (row.bid > byTier[row.tier].bid) byTier[row.tier] = row;
+          });
+          r = Object.values(byTier);
+        }
+        if (sortKey === "tier") {
+          r.sort((a, b) => tierOrder[a.tier] - tierOrder[b.tier] || a.dealer.localeCompare(b.dealer));
+        } else if (sortKey === "bestBid") {
+          r.sort((a, b) => b.bid - a.bid);
+        } else if (sortKey === "bestAsk") {
+          r.sort((a, b) => a.ask - b.ask);
+        }
+        return r;
+      }, [rows, sortKey, topOnly]);
+
+      const bestBid = Math.max(...rows.map((r) => r.bid));
+      const bestAsk = Math.min(...rows.map((r) => r.ask));
+
+      const tierColors = {
+        "TIER 1": "#3b9dff",
+        "TIER 2": "#ffb84d",
+        "TIER 3": "#888888",
+      };
+
+      return (
+        <div
+          style={{
+            background: "#0a0e14",
+            color: "#d4d8de",
+            fontFamily: "'IBM Plex Mono', 'SF Mono', 'Consolas', monospace",
+            minHeight: "600px",
+            width: "100%",
+            padding: "16px",
+            boxSizing: "border-box",
+            fontSize: "13px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div style={{ color: "#ff8c1a", fontWeight: 700, fontSize: "15px", letterSpacing: "0.5px" }}>
+                BONDRUN
+              </div>
+              <div style={{ color: "#5a6270", fontSize: "11px", letterSpacing: "1px" }}>
+                DEALER PRICING MONITOR
+              </div>
+            </div>
+            <div style={{ color: "#5a6270", fontSize: "11px" }}>
+              {topOnly ? "TOP OF BOOK" : "FULL RUN"}
+            </div>
+          </div>
+
+          <div ref={containerRef} style={{ position: "relative", marginBottom: "14px" }}>
+            <div style={{ display: "flex", alignItems: "center", background: "#11151c", border: "1px solid #232938", borderRadius: "3px", padding: "0 10px" }}>
+              <span style={{ color: "#ff8c1a", fontSize: "13px", marginRight: "8px" }}>&gt;</span>
+              <input
+                ref={inputRef}
+                value={query}
+                onChange={(e) => { setQuery(e.target.value); setShowSuggestions(true); }}
+                onFocus={() => setShowSuggestions(true)}
+                placeholder="Type coupon + maturity (e.g. 7 3/8 36) or issuer name"
+                style={{
+                  flex: 1,
+                  background: "transparent",
+                  border: "none",
+                  outline: "none",
+                  color: "#e8eaf0",
+                  fontFamily: "inherit",
+                  fontSize: "13px",
+                  padding: "9px 0",
+                }}
+              />
+            </div>
+            {showSuggestions && suggestions.length > 0 && (
+              <div
+                style={{
+                  position: "absolute",
+                  top: "100%",
+                  left: 0,
+                  right: 0,
+                  zIndex: 10,
+                  background: "#11151c",
+                  border: "1px solid #232938",
+                  borderTop: "none",
+                  borderRadius: "0 0 3px 3px",
+                  maxHeight: "260px",
+                  overflowY: "auto",
+                }}
+              >
+                {suggestions.map((b) => (
+                  <div
+                    key={b.id}
+                    onClick={() => selectBond(b)}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      padding: "8px 12px",
+                      cursor: "pointer",
+                      borderBottom: "1px solid #1a1f2b",
+                    }}
+                    onMouseEnter={(e) => (e.currentTarget.style.background = "#1a1f2b")}
+                    onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                  >
+                    <span style={{ color: "#e8eaf0" }}>
+                      <span style={{ color: "#ff8c1a", fontWeight: 700 }}>{bondLabel(b)}</span>
+                      {"  "}{b.issuer}
+                    </span>
+                    <span style={{ color: "#5a6270", fontSize: "11px" }}>{b.maturity}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {selectedBond && (
+            <>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(6, 1fr)",
+                  gap: "10px",
+                  background: "#11151c",
+                  border: "1px solid #232938",
+                  borderRadius: "3px",
+                  padding: "12px 16px",
+                  marginBottom: "14px",
+                }}
+              >
+                <div>
+                  <div style={{ color: "#5a6270", fontSize: "10px", marginBottom: "3px" }}>ISSUER</div>
+                  <div style={{ color: "#e8eaf0", fontWeight: 700 }}>{selectedBond.issuer}</div>
+                </div>
+                <div>
+                  <div style={{ color: "#5a6270", fontSize: "10px", marginBottom: "3px" }}>COUPON</div>
+                  <div style={{ color: "#e8eaf0" }}>{fmtFraction(selectedBond.coupon)}%</div>
+                </div>
+                <div>
+                  <div style={{ color: "#5a6270", fontSize: "10px", marginBottom: "3px" }}>MATURITY</div>
+                  <div style={{ color: "#e8eaf0" }}>{selectedBond.maturity}</div>
+                </div>
+                <div>
+                  <div style={{ color: "#5a6270", fontSize: "10px", marginBottom: "3px" }}>CUSIP</div>
+                  <div style={{ color: "#e8eaf0" }}>{selectedBond.id}</div>
+                </div>
+                <div>
+                  <div style={{ color: "#5a6270", fontSize: "10px", marginBottom: "3px" }}>LAST TRADE</div>
+                  <div style={{ color: "#3bd16f" }}>{formatPx(selectedBond.mid)}</div>
+                </div>
+                <div>
+                  <div style={{ color: "#5a6270", fontSize: "10px", marginBottom: "3px" }}>SPREAD/BMK</div>
+                  <div style={{ color: "#e8eaf0" }}>{selectedBond.benchSpread >= 0 ? "+" : ""}{selectedBond.benchSpread.toFixed(2)}</div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                <div style={{ display: "flex", gap: "6px" }}>
+                  {[
+                    { key: "tier", label: "TIER" },
+                    { key: "bestBid", label: "BEST BID" },
+                    { key: "bestAsk", label: "BEST ASK" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.key}
+                      onClick={() => setSortKey(opt.key)}
+                      style={{
+                        background: sortKey === opt.key ? "#1f2940" : "transparent",
+                        color: sortKey === opt.key ? "#3b9dff" : "#5a6270",
+                        border: "1px solid " + (sortKey === opt.key ? "#3b9dff" : "#232938"),
+                        borderRadius: "3px",
+                        padding: "5px 10px",
+                        fontSize: "11px",
+                        fontFamily: "inherit",
+                        cursor: "pointer",
+                      }}
+                    >
+                      SORT: {opt.label}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setTopOnly((t) => !t)}
+                    style={{
+                      background: topOnly ? "#1f2940" : "transparent",
+                      color: topOnly ? "#3b9dff" : "#5a6270",
+                      border: "1px solid " + (topOnly ? "#3b9dff" : "#232938"),
+                      borderRadius: "3px",
+                      padding: "5px 10px",
+                      fontSize: "11px",
+                      fontFamily: "inherit",
+                      cursor: "pointer",
+                    }}
+                  >
+                    TOP OF BOOK ONLY
+                  </button>
+                </div>
+                <div style={{ fontSize: "11px", color: "#5a6270" }}>
+                  BEST BID <span style={{ color: "#3bd16f" }}>{formatPx(bestBid)}</span>
+                  {"   "}BEST ASK <span style={{ color: "#ff6b6b" }}>{formatPx(bestAsk)}</span>
+                </div>
+              </div>
+
+              <div style={{ border: "1px solid #232938", borderRadius: "3px", overflow: "hidden" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr style={{ background: "#161b26", color: "#5a6270", fontSize: "10px", textAlign: "left" }}>
+                      <th style={{ padding: "8px 12px", fontWeight: 500 }}>TIER</th>
+                      <th style={{ padding: "8px 12px", fontWeight: 500 }}>DEALER</th>
+                      <th style={{ padding: "8px 12px", fontWeight: 500, textAlign: "right" }}>BID SZ</th>
+                      <th style={{ padding: "8px 12px", fontWeight: 500, textAlign: "right" }}>BID</th>
+                      <th style={{ padding: "8px 12px", fontWeight: 500, textAlign: "right" }}>ASK</th>
+                      <th style={{ padding: "8px 12px", fontWeight: 500, textAlign: "right" }}>ASK SZ</th>
+                      <th style={{ padding: "8px 12px", fontWeight: 500, textAlign: "right" }}>TIME</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {displayRows.map((row) => {
+                      const isBestBid = row.bid === bestBid;
+                      const isBestAsk = row.ask === bestAsk;
+                      const flash = flashes[row.key];
+                      return (
+                        <tr
+                          key={row.key}
+                          style={{
+                            borderTop: "1px solid #1a1f2b",
+                            background: flash === "up" ? "rgba(59,209,111,0.12)" : flash === "down" ? "rgba(255,107,107,0.12)" : "transparent",
+                            transition: "background 0.6s ease-out",
+                          }}
+                        >
+                          <td style={{ padding: "7px 12px" }}>
+                            <span style={{ color: tierColors[row.tier], fontWeight: 700, fontSize: "11px" }}>
+                              {row.tier}
+                            </span>
+                          </td>
+                          <td style={{ padding: "7px 12px", color: "#c4c8d0" }}>{row.dealer}</td>
+                          <td style={{ padding: "7px 12px", textAlign: "right", color: "#8a8f99" }}>{row.bidSize}MM</td>
+                          <td style={{ padding: "7px 12px", textAlign: "right", color: isBestBid ? "#3bd16f" : "#c4c8d0", fontWeight: isBestBid ? 700 : 400 }}>
+                            {formatPx(row.bid)}
+                          </td>
+                          <td style={{ padding: "7px 12px", textAlign: "right", color: isBestAsk ? "#ff6b6b" : "#c4c8d0", fontWeight: isBestAsk ? 700 : 400 }}>
+                            {formatPx(row.ask)}
+                          </td>
+                          <td style={{ padding: "7px 12px", textAlign: "right", color: "#8a8f99" }}>{row.askSize}MM</td>
+                          <td style={{ padding: "7px 12px", textAlign: "right", color: "#5a6270", fontSize: "11px" }}>{row.time}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div style={{ marginTop: "10px", fontSize: "10px", color: "#3a3f4a" }}>
+                ALL DATA SIMULATED FOR DEMONSTRATION PURPOSES. DEALER IDENTITIES ARE NOT REAL.
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<BondRun />);
+  </script>
+</body>
+</html>
